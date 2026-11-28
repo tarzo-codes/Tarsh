@@ -56,7 +56,7 @@ LIVE_DELAY=300
 | `SHOW_TIME`, `SYMBOL` | whether `%t` shows; what `%s` shows |
 | `RIGHT_FORMAT` | a prompt at the right edge of the line, with the same `%` codes as `FORMAT` (e.g. `%t %?`). It steps aside when what you type gets long |
 | `STARSHIP` | use the [starship](https://starship.rs) prompt: `auto` (when it's installed and `~/.config/starship.toml` exists, unless a tarsh theme is on), `on` or `off`. See [Starship](#starship) |
-| `FZF`, `FZF_COMMANDS` | turn the pickers off, or choose which commands open one on space (also supported: `vi`, `micro`, `hx`, `emacs`, `bat`, `ls`, `ln`, `rmdir`, `pushd`, `chmod`) |
+| `FZF`, `PICK_ON_SPACE`, `FZF_COMMANDS` | turn the pickers off; `PICK_ON_SPACE=1` also opens one on space (off by default: only Tab opens pickers) after the commands in `FZF_COMMANDS` (also supported: `vi`, `micro`, `hx`, `emacs`, `bat`, `ls`, `ln`, `rmdir`, `pushd`, `chmod`) |
 | `SHELL_LANG` | `bash`, `zsh`, `fish` or `sh`: the shell used when tarsh can't tell which one a line was written for (`lang NAME` changes it for the session) |
 | `EXPLAIN` | `0` hides the one-line notes after bash/zsh/fish commands (`explain off` for the session) |
 | `HIGHLIGHT`, `AUTOSUGGEST` | syntax highlighting and grey suggestions while typing |

@@ -59,6 +59,9 @@ static const PickerSpec known_specs[] = {
 #define COMMAND_NAME_MAX 32
 
 static int enabled = 1;
+// Space after cd/nvim/... opening a picker by itself; off so pickers only
+// open on Tab and never get in the way of typing.
+static int pick_on_space = 0;
 static int available = -1;
 static int missing_hint_shown = 0;
 static char command_names[MAX_COMMANDS][COMMAND_NAME_MAX];
@@ -86,12 +89,16 @@ static void set_commands(const char *list) {
 
 void fzf_setup(void) {
   enabled = 1;
+  pick_on_space = 0;
   set_commands(DEFAULT_COMMANDS);
 }
 
 int fzf_configure(const char *key, const char *value) {
   if (strcmp(key, "FZF") == 0) {
     enabled = atoi(value) != 0;
+  }
+  else if (strcmp(key, "PICK_ON_SPACE") == 0) {
+    pick_on_space = atoi(value) != 0;
   }
   else if (strcmp(key, "FZF_COMMANDS") == 0) {
     set_commands(value);
@@ -103,9 +110,11 @@ int fzf_configure(const char *key, const char *value) {
 }
 
 void fzf_write_defaults(FILE *file) {
-  fprintf(file, "# fzf pickers (needs fzf installed). Typing one of these commands and\n");
-  fprintf(file, "# pressing space opens a picker. Tab and Ctrl+R use fzf too.\n");
+  fprintf(file, "# fzf pickers (needs fzf installed): Tab opens one for what you're typing\n");
+  fprintf(file, "# (files, folders, packages, options), Ctrl+R for history.\n");
   fprintf(file, "FZF=1\n");
+  fprintf(file, "# 1: also open a picker on space after one of FZF_COMMANDS.\n");
+  fprintf(file, "PICK_ON_SPACE=0\n");
   fprintf(file, "FZF_COMMANDS=%s\n", DEFAULT_COMMANDS);
 }
 
@@ -411,7 +420,7 @@ static int is_option(const char *word) {
 }
 
 int fzf_on_space(EditBuffer *line) {
-  if (line->length == 0 || line->data[line->length - 1] == ' ') {
+  if (!pick_on_space || line->length == 0 || line->data[line->length - 1] == ' ') {
     return 0;
   }
 

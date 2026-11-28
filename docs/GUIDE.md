@@ -43,14 +43,17 @@ As you type, the command name turns **green** when tarsh knows it and **red** wh
 
 ## 2. Finding files without typing paths
 
-If [fzf](INSTALL.md#recommended-extras) is installed, type one of these commands and press the **space bar**. A picker opens:
+If [fzf](INSTALL.md#recommended-extras) is installed, press **Tab** and a picker opens for the word you're typing. Nothing opens until you press Tab, so typing a path or name yourself is never interrupted:
 
-| type | then space | you get |
+| type | then Tab | you get |
 | --- | --- | --- |
 | `cd` | | a folder picker (`..` and `~` are at the top) |
-| `nvim`, `vim`, `nano`, `cat`, `less`, `code` | | a file picker (Tab selects several) |
-| `cp` or `mv` | | pick what to copy, then where it goes |
-| `rm` | | pick files to delete |
+| `nvim`, `vim`, `nano`, `cat`, `less`, `code`, `rm`, `cp`, `mv` | | a file picker (Tab selects several) |
+| `pacman -S`, `yay`, `paru`, `dnf install`, `apt install`, `flatpak install` | | available packages, with their info alongside |
+| `pacman -R`/`-Q`, `dnf remove`, `apt remove`, `flatpak uninstall`, `pip uninstall` | | installed packages |
+| a command name, or `-` | | commands, or that command's options with descriptions |
+
+Whatever you've already typed of the word becomes the search. Set `PICK_ON_SPACE=1` in `config.t` if you'd like `cd`, `nvim`, `cp`... to open a picker on space as well.
 
 In a picker, **type** to narrow it down, use the arrow keys to move, **Enter** to choose, and **Esc** to close it and type the path yourself. When you paste or type quickly, the picker stays out of your way.
 

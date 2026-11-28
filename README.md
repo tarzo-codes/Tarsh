@@ -27,7 +27,7 @@ Full instructions, options, making it your login shell, updating and uninstallin
 
 ## What it does
 
-**Finding things.** Type `cd`, `nvim`, `cp`, `mv` or `rm` and press space: an [fzf](https://github.com/junegunn/fzf) picker opens. Tab completes commands, paths and **options with their descriptions**. Ctrl+R searches your history.
+**Finding things.** Press Tab and an [fzf](https://github.com/junegunn/fzf) picker opens for what you're typing: commands, files and folders (folders only after `cd`), **packages** after `pacman -S`, `yay`, `dnf install` and friends, and **options with their descriptions**. Nothing opens until you press Tab (set `PICK_ON_SPACE=1` to also open one on space after `cd`, `nvim`...). Ctrl+R searches your history.
 
 **Typing less (from fish).** Grey **autosuggestions** from history; **syntax highlighting** as you type (unknown commands show red); ↑ searches for what you've typed; **abbreviations** (`abbr gco git checkout`); `set -U` **universal variables** shared between terminals; folder history (`prevd`, `nextd`, `cdh`, Alt+←/→); typing a folder path goes there; `string`, `math`, `count`, `contains`, `random`, `and`/`or`/`not`; variables are never split at spaces.
 
