@@ -198,10 +198,15 @@ static void append_quoted(char **out, size_t *length, const char *text) {
   }
 }
 
+#define FILE_PREVIEW "if [ -d {} ]; then ls -Ap --color=always {}; " \
+                     "else head -n 100 {}; fi 2>/dev/null"
+
 // Runs `source | fzf ...` and returns the picked lines joined by spaces,
 // each quoted for the command line, or NULL if nothing was picked.
-static char *run_fzf(const char *source, const char *label, const char *query,
-                     int multi, int preview, int keep_order) {
+// `preview` is a shell command for fzf's preview pane (NULL for none).
+// With `first_field`, lines are "name<TAB>details" and only the name is kept.
+static char *run_fzf_with(const char *source, const char *label, const char *query,
+                          int multi, const char *preview, int keep_order, int first_field) {
   char *command = NULL;
   size_t length = 0;
 
@@ -225,11 +230,12 @@ static char *run_fzf(const char *source, const char *label, const char *query,
   if (keep_order) {
     append(&command, &length, " --no-sort --tiebreak=index");
   }
-  if (preview) {
-    append(&command, &length,
-           " --preview-window=right,50%,border-left"
-           " --preview='if [ -d {} ]; then ls -Ap --color=always {}; "
-           "else head -n 100 {}; fi 2>/dev/null'");
+  if (first_field) {
+    append(&command, &length, " --delimiter='\t'");
+  }
+  if (preview != NULL) {
+    append(&command, &length, " --preview-window=right,50%,border-left --preview=");
+    append_quoted(&command, &length, preview);
   }
   if (command == NULL) {
     return NULL;
@@ -248,7 +254,7 @@ static char *run_fzf(const char *source, const char *label, const char *query,
     char *entry = NULL;
     size_t entry_size = 0;
     while (getline(&entry, &entry_size, picker) != -1) {
-      entry[strcspn(entry, "\n")] = '\0';
+      entry[strcspn(entry, first_field ? "\t\n" : "\n")] = '\0';
       if (entry[0] == '\0') {
         continue;
       }
@@ -269,6 +275,135 @@ static char *run_fzf(const char *source, const char *label, const char *query,
 
   lineedit_raw_on();
   return result;
+}
+
+static char *run_fzf(const char *source, const char *label, const char *query,
+                     int multi, int preview, int keep_order) {
+  return run_fzf_with(source, label, query, multi, preview ? FILE_PREVIEW : NULL, keep_order, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Package names for package managers: `yay -S fire<Tab>` lists packages,
+// not files. Installing lists what's available, removing what's installed.
+// ---------------------------------------------------------------------------
+
+typedef struct {
+  const char *source;   // prints "name<TAB>where" (or just "name") lines
+  const char *preview;  // fzf preview for {1}
+  const char *label;
+}PackageList;
+
+// "name<TAB>repo" from pacman's sync databases.
+#define PACMAN_REPOS "pacman -Sl 2>/dev/null | awk '{print $2 \"\\t\" $1}'"
+#define PACMAN_INSTALLED "pacman -Qq 2>/dev/null"
+
+static const PackageList pkg_pacman_sync = {
+  PACMAN_REPOS, "pacman -Si {1} 2>/dev/null", "pacman packages > " };
+static const PackageList pkg_pacman_installed = {
+  PACMAN_INSTALLED, "pacman -Qi {1} 2>/dev/null", "installed packages > " };
+// yay keeps every repo + AUR name in a completion cache (-Pc).
+static const PackageList pkg_yay_sync = {
+  "{ yay -Pc 2>/dev/null || " PACMAN_REPOS "; }", "yay -Si {1} 2>/dev/null", "repo + AUR packages > " };
+static const PackageList pkg_paru_sync = {
+  "{ " PACMAN_REPOS "; paru -Slq --aur 2>/dev/null | awk '{print $1 \"\\tAUR\"}'; }",
+  "paru -Si {1} 2>/dev/null", "repo + AUR packages > " };
+static const PackageList pkg_dnf_available = {
+  "dnf repoquery --available --queryformat '%{name}\\n' 2>/dev/null | sort -u",
+  "dnf info --quiet {1} 2>/dev/null", "dnf packages > " };
+static const PackageList pkg_rpm_installed = {
+  "rpm -qa --queryformat '%{NAME}\\n' | sort -u", "rpm -qi {1} 2>/dev/null", "installed packages > " };
+static const PackageList pkg_apt_available = {
+  "apt-cache pkgnames 2>/dev/null | sort", "apt-cache show {1} 2>/dev/null", "apt packages > " };
+static const PackageList pkg_dpkg_installed = {
+  "dpkg-query -W -f='${binary:Package}\\n' 2>/dev/null", "dpkg -s {1} 2>/dev/null", "installed packages > " };
+static const PackageList pkg_flatpak_remote = {
+  "flatpak remote-ls --app --columns=application,name 2>/dev/null",
+  "flatpak remote-info flathub {1} 2>/dev/null", "flatpak apps > " };
+static const PackageList pkg_flatpak_installed = {
+  "flatpak list --app --columns=application,name 2>/dev/null",
+  "flatpak info {1} 2>/dev/null", "installed apps > " };
+static const PackageList pkg_pip_installed = {
+  "pip list --format=freeze 2>/dev/null | cut -d= -f1", "pip show {1} 2>/dev/null", "installed python packages > " };
+
+// The pacman-style operation in `word` (-S, -Syu, --sync...): 'S', 'R',
+// 'Q', other capitals, or 0 when the word isn't one.
+static char pacman_operation(const char *word) {
+  if (strcmp(word, "--sync") == 0) return 'S';
+  if (strcmp(word, "--remove") == 0) return 'R';
+  if (strcmp(word, "--query") == 0) return 'Q';
+  if (word[0] != '-' || word[1] == '-') return 0;
+  for (const char *c = word + 1;*c != '\0';c++) {
+    if (*c >= 'A' && *c <= 'Z') return *c;
+  }
+  return 0;
+}
+
+// Which package list Tab should offer for the line in `words`, or NULL.
+static const PackageList *package_list_for(ArgList *words) {
+  int first = 0;
+  // Look past sudo/doas and their options.
+  while (first < words->count &&
+         (strcmp(words->items[first], "sudo") == 0 || strcmp(words->items[first], "doas") == 0 ||
+          strcmp(words->items[first], "run0") == 0 ||
+          (first > 0 && words->items[first][0] == '-'))) {
+    first++;
+  }
+  if (first >= words->count) return NULL;
+  const char *command = words->items[first];
+  const char *slash = strrchr(command, '/');
+  if (slash != NULL) command = slash + 1;
+
+  // The operation flag (pacman family) and the subcommand (everyone else).
+  char operation = 0;
+  const char *subcommand = NULL;
+  for (int i = first + 1;i < words->count;i++) {
+    char op = pacman_operation(words->items[i]);
+    if (op && !operation) operation = op;
+    if (words->items[i][0] != '-' && subcommand == NULL) subcommand = words->items[i];
+  }
+  const char *sub = subcommand ? subcommand : "";
+
+  if (strcmp(command, "pacman") == 0) {
+    if (operation == 'S') return &pkg_pacman_sync;
+    if (operation == 'R' || operation == 'Q') return &pkg_pacman_installed;
+    return NULL;
+  }
+  if (strcmp(command, "yay") == 0 || strcmp(command, "paru") == 0) {
+    // With no operation, `yay firefox` searches and installs.
+    if (operation == 'S' || operation == 0) {
+      return command[0] == 'y' ? &pkg_yay_sync : &pkg_paru_sync;
+    }
+    if (operation == 'R' || operation == 'Q') return &pkg_pacman_installed;
+    return NULL;
+  }
+  if (strcmp(command, "dnf") == 0 || strcmp(command, "dnf5") == 0 || strcmp(command, "yum") == 0) {
+    if (!strcmp(sub, "install") || !strcmp(sub, "in")) return &pkg_dnf_available;
+    if (!strcmp(sub, "remove") || !strcmp(sub, "rm") || !strcmp(sub, "erase") ||
+        !strcmp(sub, "reinstall") || !strcmp(sub, "upgrade") || !strcmp(sub, "update")) {
+      return &pkg_rpm_installed;
+    }
+    if (!strcmp(sub, "info")) return &pkg_dnf_available;
+    return NULL;
+  }
+  if (strcmp(command, "apt") == 0 || strcmp(command, "apt-get") == 0) {
+    if (!strcmp(sub, "install") || !strcmp(sub, "show")) return &pkg_apt_available;
+    if (!strcmp(sub, "remove") || !strcmp(sub, "purge") || !strcmp(sub, "reinstall")) {
+      return &pkg_dpkg_installed;
+    }
+    return NULL;
+  }
+  if (strcmp(command, "flatpak") == 0) {
+    if (!strcmp(sub, "install")) return &pkg_flatpak_remote;
+    if (!strcmp(sub, "uninstall") || !strcmp(sub, "run") || !strcmp(sub, "info") ||
+        !strcmp(sub, "update")) {
+      return &pkg_flatpak_installed;
+    }
+    return NULL;
+  }
+  if ((strcmp(command, "pip") == 0 || strcmp(command, "pip3") == 0) && !strcmp(sub, "uninstall")) {
+    return &pkg_pip_installed;
+  }
+  return NULL;
 }
 
 static int is_option(const char *word) {
@@ -479,14 +614,22 @@ int fzf_on_tab(EditBuffer *line) {
     ArgList words;
     arglist_init(&words);
     PickKind kind = PICK_ANY;
+    const PackageList *packages = NULL;
     if (parser_split_words(line->data, &words) > 0) {
+      packages = package_list_for(&words);
       const PickerSpec *spec = spec_for(words.items[0]);
       if (spec != NULL) {
         kind = spec->first;
       }
     }
     arglist_free(&words);
-    choice = run_fzf(source_for(kind), "path > ", query, 1, 1, kind == PICK_DIRS);
+    if (packages != NULL) {
+      choice = run_fzf_with(packages->source, packages->label, query, 1,
+                            packages->preview, 0, 1);
+    }
+    else {
+      choice = run_fzf(source_for(kind), "path > ", query, 1, 1, kind == PICK_DIRS);
+    }
   }
 
   if (choice == NULL) {
