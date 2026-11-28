@@ -446,6 +446,11 @@ void lang_source_login_profiles(void) {
   }
   if (home != NULL) {
     snprintf(profile, sizeof(profile), "%s/.profile", home);
+    if (access(profile, R_OK) != 0) {
+      // Many distros (Fedora included) only create ~/.bash_profile; it is
+      // what people coming from bash keep their PATH and exports in.
+      snprintf(profile, sizeof(profile), "%s/.bash_profile", home);
+    }
     if (access(profile, R_OK) == 0) {
       char *quoted = shell_quote(profile);
       char line[PATH_MAX + 16];

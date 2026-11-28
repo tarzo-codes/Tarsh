@@ -43,7 +43,7 @@ static void print_usage(void) {
   printf("usage: tarsh                 start an interactive shell\n");
   printf("       tarsh script [args]   run a tarsh script\n");
   printf("       tarsh -c 'command'    run one command line\n");
-  printf("       tarsh -l              start as a login shell (reads /etc/profile, ~/.profile)\n");
+  printf("       tarsh -l              start as a login shell (reads /etc/profile, ~/.profile or ~/.bash_profile)\n");
   printf("       tarsh --private       don't read or save history this time\n");
   printf("       tarsh --version       show the version\n");
 }
@@ -291,6 +291,11 @@ int main(int argc, char *argv[]) {
       expand_set_positional(argc - first_arg - 2, argv + first_arg + 2);
     }
     jobs_init(0);
+    // `tarsh -l -c env` is how desktop sessions (SDDM, Plasma) read the
+    // login environment, so the profiles must be loaded here too.
+    if (login) {
+      lang_source_login_profiles();
+    }
     return exec_run_line(command);
   }
 
@@ -298,6 +303,9 @@ int main(int argc, char *argv[]) {
   if (first_arg < argc) {
     Foreign foreign;
     jobs_init(0);
+    if (login) {
+      lang_source_login_profiles();
+    }
     // `tarsh deploy.sh`: a bash/zsh/fish script runs in its own shell.
     if (foreign_analyze_file(argv[first_arg], &foreign) && lang_installed(foreign.language)) {
       int count = argc - first_arg;
