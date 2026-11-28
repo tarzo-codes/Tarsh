@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 
 #include "lineedit.h"
 #include "config.h"
@@ -35,6 +36,32 @@ static int private_mode = 0;
 static char *history[HISTORY_MAX];
 static int history_count = 0;
 static char history_path[PATH_MAX];
+
+// Window resizes: the terminal sends SIGWINCH and the prompt is drawn
+// again at the new width (starship's fill and right side depend on it).
+static volatile sig_atomic_t resized = 0;
+static const char *(*prompt_renderer)(void) = NULL;
+static const char *(*right_renderer)(void) = NULL;
+static char *owned_prompt = NULL;     // the prompt being shown, when re-renderable
+
+static void on_resize(int signal_number) {
+  (void)signal_number;
+  resized = 1;
+}
+
+static void watch_resizes(void) {
+  static int installed = 0;
+  if (installed) return;
+  struct sigaction action;
+  memset(&action, 0, sizeof(action));
+  action.sa_handler = on_resize;
+  sigemptyset(&action.sa_mask);
+  // SA_RESTART keeps reads elsewhere (fzf pickers, pipes) from failing
+  // mid-resize; poll() is never restarted, so the key wait still wakes up.
+  action.sa_flags = SA_RESTART;
+  sigaction(SIGWINCH, &action, NULL);
+  installed = 1;
+}
 
 // ---------------------------------------------------------------------------
 // Terminal mode
@@ -845,11 +872,101 @@ static void draw_prompt_head(const char *prompt, const char *tail) {
   }
 }
 
+// Waits for a key. Returns 1 when one is ready, 0 when the window was
+// resized first (and the prompt can be redrawn).
+static int wait_for_key(void) {
+  while (1) {
+    if (resized && prompt_renderer != NULL) return 0;
+    struct pollfd poller = { STDIN_FILENO, POLLIN, 0 };
+    int ready = poll(&poller, 1, -1);
+    if (ready > 0) return 1;
+    if (ready < 0 && errno != EINTR) return 1;  // let read() report it
+  }
+}
+
+// Rows the text takes once the terminal has wrapped it at `columns`.
+static int rows_for(const char *text, size_t length, int columns) {
+  int width = (int)display_width(text, length);
+  return width == 0 ? 1 : (width + columns - 1) / columns;
+}
+
+// The window changed size: the terminal has already re-wrapped what is on
+// screen, so work out where the prompt now starts, clear from there, and
+// draw a freshly rendered prompt (and the line being typed) in its place.
+static void redraw_after_resize(const char **full_prompt, const char **prompt,
+                                const EditBuffer *line, const char *suggestion) {
+  resized = 0;
+  int columns = terminal_width();
+
+  // Every line of the prompt above the input row.
+  int rows_above = 0;
+  for (const char *start = *full_prompt;start < *prompt;) {
+    const char *newline = memchr(start, '\n', *prompt - start);
+    if (newline == NULL) break;
+    rows_above += rows_for(start, newline - start, columns);
+    start = newline + 1;
+  }
+  // The leading newline (starship's add_newline) left the cursor's old row
+  // above everything; that row stays where it is.
+  if (**full_prompt == '\n') rows_above--;
+
+  char move[64];
+  int up = rows_above + cursor_row;
+  int n = up > 0 ? snprintf(move, sizeof(move), "\x1b[%dA\r\x1b[J", up)
+                 : snprintf(move, sizeof(move), "\r\x1b[J");
+  if (write(STDOUT_FILENO, move, n) < 0) {}
+
+  const char *fresh = prompt_renderer();
+  char *copy = strdup(fresh ? fresh : *full_prompt);
+  if (copy != NULL) {
+    free(owned_prompt);
+    owned_prompt = copy;
+    *full_prompt = owned_prompt;
+  }
+  if (right_renderer != NULL) lineedit_set_right_prompt(right_renderer());
+
+  // Skip the leading newline: the blank row above is still there.
+  const char *head = *full_prompt;
+  if (*head == '\n') head++;
+  const char *last_newline = strrchr(head, '\n');
+  *prompt = last_newline ? last_newline + 1 : head;
+  cursor_row = 0;
+  if (*prompt > head) {
+    if (write(STDOUT_FILENO, head, *prompt - head) < 0) {}
+  }
+  refresh_line_with(*prompt, line, suggestion);
+}
+
+static char *read_line(const char *full_prompt, const char *initial);
+
 char *lineedit_read(const char *full_prompt) {
   return lineedit_read_initial(full_prompt, "");
 }
 
 char *lineedit_read_initial(const char *full_prompt, const char *initial) {
+  return read_line(full_prompt, initial);
+}
+
+char *lineedit_read_prompt(const char *(*render)(void), const char *(*render_right)(void)) {
+  watch_resizes();
+  resized = 0;
+  const char *first = render();
+  if (render_right != NULL) lineedit_set_right_prompt(render_right());
+  free(owned_prompt);
+  owned_prompt = strdup(first ? first : "$ ");
+  if (owned_prompt == NULL) return read_line(first ? first : "$ ", "");
+
+  prompt_renderer = render;
+  right_renderer = render_right;
+  char *result = read_line(owned_prompt, "");
+  prompt_renderer = NULL;
+  right_renderer = NULL;
+  free(owned_prompt);
+  owned_prompt = NULL;
+  return result;
+}
+
+static char *read_line(const char *full_prompt, const char *initial) {
   const char *last_newline = strrchr(full_prompt, '\n');
   const char *prompt = last_newline ? last_newline + 1 : full_prompt;
   EditBuffer line = { NULL, 0, 0, 0 };
@@ -896,6 +1013,10 @@ char *lineedit_read_initial(const char *full_prompt, const char *initial) {
         preview_pending = 0;
         refresh_line_with(prompt, &line, suggestion_for(&line));
       }
+    }
+    if (!wait_for_key()) {
+      redraw_after_resize(&full_prompt, &prompt, &line, suggestion_for(&line));
+      continue;
     }
     char key;
     if (!read_byte(&key)) {

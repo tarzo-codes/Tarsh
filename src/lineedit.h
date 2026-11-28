@@ -22,6 +22,11 @@ void editbuf_delete_before(EditBuffer *line, size_t count);
 // Ctrl+D at an empty prompt.
 char *lineedit_read(const char *prompt);
 
+// Like lineedit_read, but the prompt comes from `render` (and the right
+// prompt from `render_right`, may be NULL), which are called again to
+// redraw it whenever the terminal window is resized.
+char *lineedit_read_prompt(const char *(*render)(void), const char *(*render_right)(void));
+
 // Text drawn at the right edge of the input row (a right prompt) while the
 // line is short enough; "" or NULL for none. Applies to the next read.
 void lineedit_set_right_prompt(const char *text);
