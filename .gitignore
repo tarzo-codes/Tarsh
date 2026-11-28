@@ -1,0 +1,13 @@
+# build output
+tarsh
+*.o
+src/main
+test
+
+# editor / tooling
+.cache/
+compile_commands.json
+
+# generated
+build/
+src/theme_editor_html.h
