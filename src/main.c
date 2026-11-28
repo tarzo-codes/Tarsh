@@ -27,6 +27,8 @@
 #include "live.h"
 #include "starship.h"
 
+static void run_cd_hook(void);
+
 static double seconds_between(struct timespec start, struct timespec end) {
   return (double)(end.tv_sec - start.tv_sec) +
          (double)(end.tv_nsec - start.tv_nsec) / 1e9;
@@ -119,6 +121,7 @@ static int interactive_loop(void) {
     jobs_notify();
     universal_sync();
     dirs_note_cwd();
+    run_cd_hook();
 
     // Rendered through lineedit so a window resize can draw it again.
     char *line = lineedit_read_prompt(render_prompt, render_right_prompt);
@@ -227,6 +230,23 @@ static void fix_pwd(void) {
     return;
   }
   setenv("PWD", real, 1);
+}
+
+// When the directory has changed since the last prompt (and once at
+// startup), runs the user's `on_cd` function, if their tarshrc defines one,
+// with the new directory as its argument. Tools like zoxide use it.
+static void run_cd_hook(void) {
+  static char last[PATH_MAX];
+  char cwd[PATH_MAX];
+  if (getcwd(cwd, sizeof(cwd)) == NULL || strcmp(cwd, last) == 0) return;
+  snprintf(last, sizeof(last), "%s", cwd);
+  if (!script_function_exists("on_cd")) return;
+  ArgList hook;
+  arglist_init(&hook);
+  arglist_append(&hook, "on_cd");
+  arglist_append(&hook, cwd);
+  script_call_command(&hook);
+  arglist_free(&hook);
 }
 
 int main(int argc, char *argv[]) {
