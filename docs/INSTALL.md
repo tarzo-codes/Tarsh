@@ -49,7 +49,7 @@ tarsh works without these. Each one switches on a feature:
 
 | install | for |
 | --- | --- |
-| **fzf** | the pickers: Tab (files, folders, packages, options), Ctrl+R |
+| **fzf** | the pickers: Tab after a package manager (package names), Ctrl+R |
 | **git** | the branch and changes in your prompt |
 | **bash, zsh, fish** | running other shells' syntax and scripts (bash is usually already there) |
 | **a [Nerd Font](https://www.nerdfonts.com)** | icons and powerline shapes in prompt themes. Install one, e.g. *JetBrainsMono Nerd Font*, and choose it in your terminal's settings |
@@ -124,7 +124,7 @@ If tarsh is your login shell, switch back first (`chsh -s /bin/bash`); the unins
 
 **Icons show as boxes or question marks.** Your terminal font doesn't have Nerd Font glyphs. Install a Nerd Font and select it in the terminal's settings, or switch your theme to plain glyphs: `theme edit`, then *Theme → Glyphs → Unicode*.
 
-**Tab doesn't open a picker.** fzf isn't installed. `tarsh doctor` shows the command to install it.
+**Tab after `pacman -S` / `yay` doesn't open a package picker.** fzf isn't installed. `tarsh doctor` shows the command to install it.
 
 **A bash script behaves differently.** Scripts with a `#!/bin/bash` line run in bash exactly as before. A bash line typed at the prompt also runs in bash; tarsh prints a one-line note saying so.
 

@@ -2,14 +2,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <limits.h>
 #include <sys/stat.h>
 
 #include "fzf.h"
 #include "parser.h"
 #include "util.h"
-#include "builtins.h"
 #include "complete.h"
 
 typedef enum {
@@ -479,38 +477,6 @@ int fzf_on_space(EditBuffer *line) {
 }
 
 // Writes every command name (builtins + $PATH) to `file`, one per line.
-static void write_command_names(FILE *file) {
-  builtin_write_names(file);
-
-  const char *path = getenv("PATH");
-  if (path == NULL) {
-    return;
-  }
-  char *copy = strdup(path);
-  if (copy == NULL) {
-    return;
-  }
-
-  for (char *dir = strtok(copy, ":");dir != NULL;dir = strtok(NULL, ":")) {
-    DIR *listing = opendir(dir);
-    if (listing == NULL) {
-      continue;
-    }
-    struct dirent *entry;
-    while ((entry = readdir(listing)) != NULL) {
-      if (entry->d_name[0] == '.') {
-        continue;
-      }
-      char full[PATH_MAX];
-      snprintf(full, sizeof(full), "%s/%s", dir, entry->d_name);
-      if (access(full, X_OK) == 0) {
-        fprintf(file, "%s\n", entry->d_name);
-      }
-    }
-    closedir(listing);
-  }
-  free(copy);
-}
 
 // Creates a temp file for picker input; returns its path (malloc'd).
 static char *temp_list(FILE **file_out) {
@@ -539,6 +505,9 @@ static char *temp_list(FILE **file_out) {
   return path;
 }
 
+// Tab after a package manager (pacman -S, yay, dnf install...): an fzf
+// picker of package names. Everything else is left to the normal, fish-style
+// completion, so this returns 0 for it.
 int fzf_on_tab(EditBuffer *line) {
   if (!fzf_enabled()) {
     return 0;
@@ -550,105 +519,31 @@ int fzf_on_tab(EditBuffer *line) {
     word_start--;
   }
   size_t word_length = line->cursor - word_start;
+  if (word_start == 0 || line->data[word_start] == '-') {
+    return 0;   // the command itself, or an option
+  }
+
+  ArgList words;
+  arglist_init(&words);
+  const PackageList *packages = NULL;
+  if (parser_split_words(line->data, &words) > 0) {
+    packages = package_list_for(&words);
+  }
+  arglist_free(&words);
+  if (packages == NULL) {
+    return 0;
+  }
 
   char query[PATH_MAX];
   snprintf(query, sizeof(query), "%.*s", (int)word_length, line->data + word_start);
-
-  int is_command_word = 1;
-  for (size_t i = 0;i < word_start;i++) {
-    if (line->data[i] != ' ') {
-      is_command_word = 0;
-      break;
-    }
+  char *choice = run_fzf_with(packages->source, packages->label, query, 1,
+                              packages->preview, 0, 1);
+  if (choice != NULL) {
+    // Replace the partial word with the pick(s).
+    editbuf_delete_before(line, word_length);
+    editbuf_insert(line, choice);
+    free(choice);
   }
-
-  char *choice = NULL;
-  if (is_command_word) {
-    FILE *list = NULL;
-    char *list_path = temp_list(&list);
-    if (list_path == NULL) {
-      return 0;
-    }
-    write_command_names(list);
-    fclose(list);
-
-    char *quoted_path = shell_quote(list_path);
-    char source[PATH_MAX + 32];
-    snprintf(source, sizeof(source), "sort -u %s", quoted_path ? quoted_path : list_path);
-    free(quoted_path);
-
-    choice = run_fzf(source, "command > ", query, 0, 0, 0);
-    unlink(list_path);
-    free(list_path);
-  }
-  else if (query[0] == '-') {
-    // Options with what they do, fish-style.
-    ArgList words;
-    arglist_init(&words);
-    ArgList *names = NULL, *descriptions = NULL;
-    int found = parser_split_words(line->data, &words) > 0 &&
-                complete_options(words.items[0], &names, &descriptions) > 0;
-    char label[96];
-    snprintf(label, sizeof(label), "%.80s options > ", found ? words.items[0] : "");
-    arglist_free(&words);
-    if (!found) {
-      return 0;
-    }
-    FILE *list = NULL;
-    char *list_path = temp_list(&list);
-    if (list_path == NULL) {
-      return 0;
-    }
-    for (int i = 0;i < names->count;i++) {
-      fprintf(list, "%-26s %s\n", names->items[i], descriptions->items[i]);
-    }
-    fclose(list);
-    char *quoted_path = shell_quote(list_path);
-    char source[PATH_MAX + 32];
-    snprintf(source, sizeof(source), "cat %s", quoted_path ? quoted_path : list_path);
-    free(quoted_path);
-    char *picked = run_fzf(source, label, query, 0, 0, 1);
-    unlink(list_path);
-    free(list_path);
-    if (picked != NULL) {
-      // The picked line is "option  description" (quoted): keep the option.
-      const char *start = picked[0] == '\'' ? picked + 1 : picked;
-      size_t length = strcspn(start, " '");
-      choice = strndup(start, length);
-      free(picked);
-    }
-  }
-  else {
-    // Use the command's own picker kind when it has one.
-    ArgList words;
-    arglist_init(&words);
-    PickKind kind = PICK_ANY;
-    const PackageList *packages = NULL;
-    if (parser_split_words(line->data, &words) > 0) {
-      packages = package_list_for(&words);
-      const PickerSpec *spec = spec_for(words.items[0]);
-      if (spec != NULL) {
-        kind = spec->first;
-      }
-    }
-    arglist_free(&words);
-    if (packages != NULL) {
-      choice = run_fzf_with(packages->source, packages->label, query, 1,
-                            packages->preview, 0, 1);
-    }
-    else {
-      choice = run_fzf(source_for(kind), "path > ", query, 1, 1, kind == PICK_DIRS);
-    }
-  }
-
-  if (choice == NULL) {
-    return 1;
-  }
-
-  // Replace the partial word with the pick.
-  editbuf_delete_before(line, word_length);
-  editbuf_insert(line, choice);
-  free(choice);
   return 1;
 }
 

@@ -44,6 +44,19 @@ static const char *(*prompt_renderer)(void) = NULL;
 static const char *(*right_renderer)(void) = NULL;
 static char *owned_prompt = NULL;     // the prompt being shown, when re-renderable
 
+// The completion menu (fish-style): Tab with several matches lists them
+// under the line; Tab / Shift+Tab / arrows move through them, putting each
+// into the line; Enter keeps the one shown, Esc goes back, typing goes on.
+#define MENU_ROWS 8
+static ArgList menu_items;            // full replacement words
+static ArgList menu_notes;            // a description for each, or ""
+static int menu_ready = 0;
+static int menu_open = 0;
+static int menu_selected = -1;        // -1: none picked yet
+static size_t menu_start = 0;         // where the word starts in the line
+static size_t menu_length = 0;        // its length there now
+static char *menu_base = NULL;        // the word before cycling (for Esc)
+
 static void on_resize(int signal_number) {
   (void)signal_number;
   resized = 1;
@@ -288,10 +301,74 @@ static void clip(const char *text, int width, char *out, size_t size) {
 #define MAX_BELOW 40
 
 // The lines to show under the input line. Returns how many.
+// What a completion looks like in the menu: paths by their last part
+// (a folder keeps its /).
+static const char *menu_label(const char *item) {
+  size_t length = strlen(item);
+  const char *end = item + length - (length > 0 && item[length - 1] == '/' ? 1 : 0);
+  const char *slash = NULL;
+  for (const char *c = item;c < end;c++) if (*c == '/') slash = c;
+  return slash ? slash + 1 : item;
+}
+
+// The menu as rows under the line: a grid of names, or one option per row
+// with its description; the selection is highlighted and kept in view.
+static int compose_menu(char below[][1024], int width) {
+  int count = menu_items.count;
+  int with_notes = 0;
+  int longest = 1;
+  for (int i = 0;i < count;i++) {
+    if (menu_notes.items[i][0]) with_notes = 1;
+    int length = (int)display_width(menu_label(menu_items.items[i]), strlen(menu_label(menu_items.items[i])));
+    if (length > longest) longest = length;
+  }
+  if (longest > width - 4) longest = width - 4;
+  int cell = longest + 2;
+  int columns = with_notes ? 1 : (width - 2) / cell;
+  if (columns < 1) columns = 1;
+  int total_rows = (count + columns - 1) / columns;
+  int first_row = 0;
+  if (menu_selected >= 0 && menu_selected / columns >= MENU_ROWS) {
+    first_row = menu_selected / columns - MENU_ROWS + 1;
+  }
+  int rows = 0;
+  for (int r = first_row;r < total_rows && rows < MENU_ROWS;r++, rows++) {
+    char row[2048];
+    size_t used = snprintf(row, sizeof(row), "  ");
+    for (int c = 0;c < columns;c++) {
+      int i = r * columns + c;
+      if (i >= count) break;
+      const char *name = menu_label(menu_items.items[i]);
+      int name_width = (int)display_width(name, strlen(name));
+      int is_folder = menu_items.items[i][0] && menu_items.items[i][strlen(menu_items.items[i]) - 1] == '/';
+      const char *style = i == menu_selected ? "\x1b[7m" : (is_folder ? "\x1b[1;34m" : "");
+      used += snprintf(row + used, used < sizeof(row) ? sizeof(row) - used : 0, "%s%s\x1b[0m%*s",
+                       style, name, cell - name_width > 0 ? cell - name_width : 1, "");
+      if (with_notes && menu_notes.items[i][0]) {
+        used += snprintf(row + used, used < sizeof(row) ? sizeof(row) - used : 0,
+                         "\x1b[2m%s\x1b[0m", menu_notes.items[i]);
+      }
+      if (used >= sizeof(row)) break;
+    }
+    clip(row, width, below[rows], 1024);
+  }
+  int hidden = count - rows * columns;
+  if (hidden > 0 && rows < MAX_BELOW) {
+    snprintf(below[rows++], 1024, "  \x1b[2m%d of %d shown \u00b7 Tab / arrows to move\x1b[0m",
+             count - hidden, count);
+  }
+  return rows;
+}
+
 static int compose_below(const EditBuffer *line, char below[][1024]) {
-  if (below_off || line->length == 0) return 0;
+  if (below_off) return 0;
   int count = 0;
   int width = terminal_width() - 3;
+  if (menu_open) {
+    // While choosing a completion, the menu is all that's shown below.
+    return compose_menu(below, width);
+  }
+  if (line->length == 0) return 0;
 
   if (live_hints_enabled()) {
     char *hint = pipehint_summary(line->data);
@@ -716,7 +793,8 @@ typedef enum {
   ARROW_ALT_RIGHT,
   ARROW_ALT_DOT,
   ARROW_ALT_F,
-  ARROW_ALT_B
+  ARROW_ALT_B,
+  ARROW_SHIFT_TAB
 }ArrowKey;
 
 static ArrowKey read_escape_sequence(void) {
@@ -752,6 +830,7 @@ static ArrowKey read_escape_sequence(void) {
     case 'D': return ARROW_LEFT;
     case 'H': return ARROW_HOME;
     case 'F': return ARROW_END;
+    case 'Z': return ARROW_SHIFT_TAB;
     default: break;
   }
 
@@ -939,6 +1018,87 @@ static void redraw_after_resize(const char **full_prompt, const char **prompt,
 
 static char *read_line(const char *full_prompt, const char *initial);
 
+// Puts `text` in place of the word being completed.
+static void menu_replace_word(EditBuffer *line, const char *text) {
+  line->cursor = menu_start + menu_length;
+  editbuf_delete_before(line, menu_length);
+  editbuf_insert(line, text);
+  menu_length = strlen(text);
+}
+
+// Closes the menu; with `keep` 0 the word goes back to how it was.
+static void menu_close(EditBuffer *line, int keep) {
+  if (menu_open && !keep && menu_base != NULL && line != NULL) {
+    menu_replace_word(line, menu_base);
+  }
+  free(menu_base);
+  menu_base = NULL;
+  menu_open = 0;
+  menu_selected = -1;
+  if (menu_ready) {
+    arglist_reset(&menu_items);
+    arglist_reset(&menu_notes);
+  }
+}
+
+// Moves the selection by `step` and shows that completion in the line.
+static void menu_move(EditBuffer *line, int step) {
+  int count = menu_items.count;
+  if (count == 0) return;
+  if (menu_selected < 0) menu_selected = step > 0 ? 0 : count - 1;
+  else menu_selected = (menu_selected + step + count) % count;
+  char *escaped = complete_escape(menu_items.items[menu_selected]);
+  if (escaped != NULL) {
+    menu_replace_word(line, escaped);
+    free(escaped);
+  }
+}
+
+// Tab: one match is filled in (with a space unless it's a folder); several
+// fill in what they share and open the menu under the line.
+static void complete_word(EditBuffer *line) {
+  if (!menu_ready) {
+    arglist_init(&menu_items);
+    arglist_init(&menu_notes);
+    menu_ready = 1;
+  }
+  size_t start = 0;
+  int count = complete_collect(line, &menu_items, &menu_notes, &start);
+  menu_start = start;
+  menu_length = line->cursor - start;
+  if (count == 0) {
+    if (write(STDOUT_FILENO, "\a", 1) < 0) {}
+    return;
+  }
+
+  // What every match starts with.
+  size_t common = strlen(menu_items.items[0]);
+  for (int i = 1;i < count;i++) {
+    size_t j = 0;
+    while (j < common && menu_items.items[i][j] == menu_items.items[0][j]) j++;
+    common = j;
+  }
+  char *shared = strndup(menu_items.items[0], common);
+  char *escaped = shared ? complete_escape(shared) : NULL;
+  if (escaped != NULL && strlen(escaped) > menu_length) {
+    menu_replace_word(line, escaped);
+  }
+  if (count == 1) {
+    if (common > 0 && menu_items.items[0][common - 1] != '/') {
+      editbuf_insert(line, " ");
+    }
+    arglist_reset(&menu_items);
+    arglist_reset(&menu_notes);
+  }
+  else {
+    menu_base = strndup(line->data + menu_start, menu_length);
+    menu_open = 1;
+    menu_selected = -1;
+  }
+  free(escaped);
+  free(shared);
+}
+
 char *lineedit_read(const char *full_prompt) {
   return lineedit_read_initial(full_prompt, "");
 }
@@ -1021,11 +1181,39 @@ static char *read_line(const char *full_prompt, const char *initial) {
     char key;
     if (!read_byte(&key)) {
       // Input closed underneath us: treat it like Ctrl+D.
+      menu_close(NULL, 1);
       lineedit_raw_off();
       free(line.data);
       free(draft);
       free(search);
       return NULL;
+    }
+
+    if (menu_open) {
+      int handled = 1;
+      if (key == '\t') {
+        menu_move(&line, 1);
+      }
+      else if (key == KEY_ESCAPE) {
+        ArrowKey arrow = read_escape_sequence();
+        if (arrow == ARROW_NONE) menu_close(&line, 0);
+        else if (arrow == ARROW_SHIFT_TAB || arrow == ARROW_UP || arrow == ARROW_LEFT) menu_move(&line, -1);
+        else if (arrow == ARROW_DOWN || arrow == ARROW_RIGHT) menu_move(&line, 1);
+        else menu_close(&line, 1);
+      }
+      else if ((key == '\r' || key == '\n') && menu_selected >= 0) {
+        // Enter takes the completion shown; it doesn't run the line yet.
+        menu_close(&line, 1);
+      }
+      else {
+        // Anything else: keep what's in the line and carry on as usual.
+        menu_close(&line, 1);
+        handled = 0;
+      }
+      if (handled) {
+        refresh_line_with(prompt, &line, NULL);
+        continue;
+      }
     }
 
     if (key == '\r' || key == '\n') {
@@ -1125,9 +1313,10 @@ static char *read_line(const char *full_prompt, const char *initial) {
         break;
 
       case '\t':
-        // fzf picker when available, classic completion otherwise.
+        // Package names after pacman/yay/dnf... get an fzf picker; everything
+        // else completes in place, fish-style.
         if (!fzf_on_tab(&line)) {
-          complete_basic(&line);
+          complete_word(&line);
         }
         break;
 
@@ -1262,6 +1451,7 @@ static char *read_line(const char *full_prompt, const char *initial) {
             }
             break;
           }
+          case ARROW_SHIFT_TAB:   // only means something in the completion menu
           case ARROW_NONE:
             break;
         }
