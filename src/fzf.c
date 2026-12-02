@@ -2,12 +2,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <limits.h>
 #include <sys/stat.h>
 
 #include "fzf.h"
 #include "parser.h"
 #include "util.h"
+#include "builtins.h"
 #include "complete.h"
 
 typedef enum {
@@ -332,6 +334,95 @@ static const PackageList pkg_flatpak_installed = {
 static const PackageList pkg_pip_installed = {
   "pip list --format=freeze 2>/dev/null | cut -d= -f1", "pip show {1} 2>/dev/null", "installed python packages > " };
 
+// ---------------------------------------------------------------------------
+// systemd units: `systemctl enable <Tab>` lists what can be enabled,
+// `stop` what's running, and so on (--user for the user's own units).
+// ---------------------------------------------------------------------------
+
+#define UNIT_TYPES "--type=service,timer,socket,path,target --no-legend --plain --no-pager"
+// "unit<TAB>description" for loaded units in `state`.
+#define UNITS_IN(state) "systemctl %s list-units " UNIT_TYPES " --state=" state \
+  " | awk '{d=\"\"; for (i = 5; i <= NF; i++) d = d \" \" $i; print $1 \"\\t\" d}'"
+// "unit<TAB>state" for installed unit files in `state` (all when empty).
+#define FILES_IN(state) "systemctl %s list-unit-files " UNIT_TYPES state \
+  " | awk '{print $1 \"\\t\" $2}'"
+
+typedef enum {
+  UNITS_CAN_ENABLE, UNITS_ENABLED, UNITS_STOPPED, UNITS_RUNNING, UNITS_ALL,
+  UNITS_UNMASKED, UNITS_MASKED, UNITS_FAILED
+}UnitSet;
+
+static const PackageList *unit_list(UnitSet set, int user) {
+  static char source[1024], preview[160];
+  static PackageList list;
+  const char *scope = user ? "--user" : "";
+  switch (set) {
+    case UNITS_CAN_ENABLE:
+      snprintf(source, sizeof(source), FILES_IN(" --state=disabled,indirect"), scope);
+      list.label = "units to enable > ";
+      break;
+    case UNITS_ENABLED:
+      snprintf(source, sizeof(source), FILES_IN(" --state=enabled,enabled-runtime,linked"), scope);
+      list.label = "enabled units > ";
+      break;
+    case UNITS_STOPPED:
+      // Every unit file that isn't masked, isn't a template and isn't running.
+      snprintf(source, sizeof(source),
+               "{ systemctl %s list-units " UNIT_TYPES " --state=active | awk '{print \"A \" $1}';"
+               " systemctl %s list-unit-files " UNIT_TYPES " | awk '{print \"F \" $1 \" \" $2}'; }"
+               " | awk '$1 == \"A\" {up[$2] = 1; next} $3 != \"masked\" && $2 !~ /@\\./ && !($2 in up)"
+               " {print $2 \"\\t\" $3}'", scope, scope);
+      list.label = "stopped units > ";
+      break;
+    case UNITS_RUNNING:
+      snprintf(source, sizeof(source), UNITS_IN("active,reloading,activating"), scope);
+      list.label = "running units > ";
+      break;
+    case UNITS_FAILED:
+      snprintf(source, sizeof(source), UNITS_IN("failed"), scope);
+      list.label = "failed units > ";
+      break;
+    case UNITS_UNMASKED:
+      snprintf(source, sizeof(source),
+               "systemctl %s list-unit-files " UNIT_TYPES " | awk '$2 != \"masked\" {print $1 \"\\t\" $2}'", scope);
+      list.label = "units to mask > ";
+      break;
+    case UNITS_MASKED:
+      snprintf(source, sizeof(source), FILES_IN(" --state=masked"), scope);
+      list.label = "masked units > ";
+      break;
+    case UNITS_ALL:
+    default:
+      snprintf(source, sizeof(source), FILES_IN(""), scope);
+      list.label = "units > ";
+      break;
+  }
+  snprintf(preview, sizeof(preview), "SYSTEMD_COLORS=1 systemctl %s status --no-pager -n 20 {1} 2>&1", scope);
+  list.source = source;
+  list.preview = preview;
+  return &list;
+}
+
+// Which units `systemctl <action>` wants, or -1 for actions without units.
+static int unit_set_for(const char *action) {
+  static const struct { const char *action; UnitSet set; } actions[] = {
+    { "enable", UNITS_CAN_ENABLE }, { "reenable", UNITS_ENABLED }, { "disable", UNITS_ENABLED },
+    { "start", UNITS_STOPPED },
+    { "stop", UNITS_RUNNING }, { "restart", UNITS_ALL }, { "try-restart", UNITS_RUNNING },
+    { "reload", UNITS_RUNNING }, { "reload-or-restart", UNITS_ALL }, { "kill", UNITS_RUNNING },
+    { "freeze", UNITS_RUNNING }, { "thaw", UNITS_RUNNING },
+    { "reset-failed", UNITS_FAILED },
+    { "mask", UNITS_UNMASKED }, { "unmask", UNITS_MASKED },
+    { "status", UNITS_ALL }, { "show", UNITS_ALL }, { "cat", UNITS_ALL }, { "edit", UNITS_ALL },
+    { "is-active", UNITS_ALL }, { "is-enabled", UNITS_ALL }, { "is-failed", UNITS_ALL },
+    { "list-dependencies", UNITS_ALL }, { "revert", UNITS_ALL }, { "preset", UNITS_ALL },
+  };
+  for (size_t i = 0;i < sizeof(actions) / sizeof(actions[0]);i++) {
+    if (strcmp(actions[i].action, action) == 0) return actions[i].set;
+  }
+  return -1;
+}
+
 // The pacman-style operation in `word` (-S, -Syu, --sync...): 'S', 'R',
 // 'Q', other capitals, or 0 when the word isn't one.
 static char pacman_operation(const char *word) {
@@ -345,7 +436,8 @@ static char pacman_operation(const char *word) {
   return 0;
 }
 
-// Which package list Tab should offer for the line in `words`, or NULL.
+// Which package list Tab should offer, or NULL. `words` is the line up to
+// (not including) the word being completed.
 static const PackageList *package_list_for(ArgList *words) {
   int first = 0;
   // Look past sudo/doas and their options.
@@ -404,6 +496,44 @@ static const PackageList *package_list_for(ArgList *words) {
     if (!strcmp(sub, "uninstall") || !strcmp(sub, "run") || !strcmp(sub, "info") ||
         !strcmp(sub, "update")) {
       return &pkg_flatpak_installed;
+    }
+    return NULL;
+  }
+  if (strcmp(command, "systemctl") == 0) {
+    int user = 0;
+    for (int i = first + 1;i < words->count;i++) {
+      if (strcmp(words->items[i], "--user") == 0) user = 1;
+    }
+    if (subcommand == NULL) {
+      // Still typing the action itself: offer the actions.
+      static const PackageList actions = {
+        "printf '%s\\t%s\\n'"
+        " status 'show a unit and its latest log lines'"
+        " start 'start a unit now' stop 'stop a running unit'"
+        " restart 'stop and start a unit' reload 'reread the configuration of a unit'"
+        " enable 'start a unit at boot (--now: also now)' disable 'stop starting a unit at boot'"
+        " mask 'stop a unit from ever starting' unmask 'undo mask'"
+        " is-active 'is the unit running?' is-enabled 'does the unit start at boot?'"
+        " list-units 'units that are loaded' list-unit-files 'every installed unit'"
+        " list-timers 'scheduled timers' --failed 'units that failed'"
+        " reset-failed 'clear a failed state' cat 'show the files of a unit' edit 'override a unit'"
+        " daemon-reload 'reread unit files after editing them' reboot 'restart the computer'"
+        " poweroff 'shut down' suspend 'sleep'",
+        NULL, "systemctl > " };
+      return &actions;
+    }
+    int set = unit_set_for(sub);
+    return set < 0 ? NULL : unit_list((UnitSet)set, user);
+  }
+  if (strcmp(command, "journalctl") == 0) {
+    // journalctl -u <unit>: the word before the one being typed.
+    const char *previous = words->items[words->count - 1];
+    int user = 0;
+    for (int i = first + 1;i < words->count;i++) {
+      if (strcmp(words->items[i], "--user") == 0 || strcmp(words->items[i], "--user-unit") == 0) user = 1;
+    }
+    if (!strcmp(previous, "-u") || !strcmp(previous, "--unit") || !strcmp(previous, "--user-unit")) {
+      return unit_list(UNITS_ALL, user);
     }
     return NULL;
   }
@@ -477,6 +607,38 @@ int fzf_on_space(EditBuffer *line) {
 }
 
 // Writes every command name (builtins + $PATH) to `file`, one per line.
+static void write_command_names(FILE *file) {
+  builtin_write_names(file);
+
+  const char *path = getenv("PATH");
+  if (path == NULL) {
+    return;
+  }
+  char *copy = strdup(path);
+  if (copy == NULL) {
+    return;
+  }
+
+  for (char *dir = strtok(copy, ":");dir != NULL;dir = strtok(NULL, ":")) {
+    DIR *listing = opendir(dir);
+    if (listing == NULL) {
+      continue;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(listing)) != NULL) {
+      if (entry->d_name[0] == '.') {
+        continue;
+      }
+      char full[PATH_MAX];
+      snprintf(full, sizeof(full), "%s/%s", dir, entry->d_name);
+      if (access(full, X_OK) == 0) {
+        fprintf(file, "%s\n", entry->d_name);
+      }
+    }
+    closedir(listing);
+  }
+  free(copy);
+}
 
 // Creates a temp file for picker input; returns its path (malloc'd).
 static char *temp_list(FILE **file_out) {
@@ -505,9 +667,6 @@ static char *temp_list(FILE **file_out) {
   return path;
 }
 
-// Tab after a package manager (pacman -S, yay, dnf install...): an fzf
-// picker of package names. Everything else is left to the normal, fish-style
-// completion, so this returns 0 for it.
 int fzf_on_tab(EditBuffer *line) {
   if (!fzf_enabled()) {
     return 0;
@@ -519,31 +678,113 @@ int fzf_on_tab(EditBuffer *line) {
     word_start--;
   }
   size_t word_length = line->cursor - word_start;
-  if (word_start == 0 || line->data[word_start] == '-') {
-    return 0;   // the command itself, or an option
-  }
-
-  ArgList words;
-  arglist_init(&words);
-  const PackageList *packages = NULL;
-  if (parser_split_words(line->data, &words) > 0) {
-    packages = package_list_for(&words);
-  }
-  arglist_free(&words);
-  if (packages == NULL) {
-    return 0;
-  }
 
   char query[PATH_MAX];
   snprintf(query, sizeof(query), "%.*s", (int)word_length, line->data + word_start);
-  char *choice = run_fzf_with(packages->source, packages->label, query, 1,
-                              packages->preview, 0, 1);
-  if (choice != NULL) {
-    // Replace the partial word with the pick(s).
-    editbuf_delete_before(line, word_length);
-    editbuf_insert(line, choice);
-    free(choice);
+
+  int is_command_word = 1;
+  for (size_t i = 0;i < word_start;i++) {
+    if (line->data[i] != ' ') {
+      is_command_word = 0;
+      break;
+    }
   }
+
+  char *choice = NULL;
+  if (is_command_word) {
+    FILE *list = NULL;
+    char *list_path = temp_list(&list);
+    if (list_path == NULL) {
+      return 0;
+    }
+    write_command_names(list);
+    fclose(list);
+
+    char *quoted_path = shell_quote(list_path);
+    char source[PATH_MAX + 32];
+    snprintf(source, sizeof(source), "sort -u %s", quoted_path ? quoted_path : list_path);
+    free(quoted_path);
+
+    choice = run_fzf(source, "command > ", query, 0, 0, 0);
+    unlink(list_path);
+    free(list_path);
+  }
+  else if (query[0] == '-') {
+    // Options with what they do, fish-style.
+    ArgList words;
+    arglist_init(&words);
+    ArgList *names = NULL, *descriptions = NULL;
+    int found = parser_split_words(line->data, &words) > 0 &&
+                complete_options(words.items[0], &names, &descriptions) > 0;
+    char label[96];
+    snprintf(label, sizeof(label), "%.80s options > ", found ? words.items[0] : "");
+    arglist_free(&words);
+    if (!found) {
+      return 0;
+    }
+    FILE *list = NULL;
+    char *list_path = temp_list(&list);
+    if (list_path == NULL) {
+      return 0;
+    }
+    for (int i = 0;i < names->count;i++) {
+      fprintf(list, "%-26s %s\n", names->items[i], descriptions->items[i]);
+    }
+    fclose(list);
+    char *quoted_path = shell_quote(list_path);
+    char source[PATH_MAX + 32];
+    snprintf(source, sizeof(source), "cat %s", quoted_path ? quoted_path : list_path);
+    free(quoted_path);
+    char *picked = run_fzf(source, label, query, 0, 0, 1);
+    unlink(list_path);
+    free(list_path);
+    if (picked != NULL) {
+      // The picked line is "option  description" (quoted): keep the option.
+      const char *start = picked[0] == '\'' ? picked + 1 : picked;
+      size_t length = strcspn(start, " '");
+      choice = strndup(start, length);
+      free(picked);
+    }
+  }
+  else {
+    // Use the command's own picker kind when it has one.
+    ArgList words;
+    arglist_init(&words);
+    PickKind kind = PICK_ANY;
+    const PackageList *packages = NULL;
+    // Which list fits depends on what comes before the word being typed.
+    char *before = strndup(line->data, word_start);
+    ArgList before_words;
+    arglist_init(&before_words);
+    if (before != NULL && parser_split_words(before, &before_words) > 0) {
+      packages = package_list_for(&before_words);
+    }
+    arglist_free(&before_words);
+    free(before);
+    if (parser_split_words(line->data, &words) > 0) {
+      const PickerSpec *spec = spec_for(words.items[0]);
+      if (spec != NULL) {
+        kind = spec->first;
+      }
+    }
+    arglist_free(&words);
+    if (packages != NULL) {
+      choice = run_fzf_with(packages->source, packages->label, query, 1,
+                            packages->preview, 0, 1);
+    }
+    else {
+      choice = run_fzf(source_for(kind), "path > ", query, 1, 1, kind == PICK_DIRS);
+    }
+  }
+
+  if (choice == NULL) {
+    return 1;
+  }
+
+  // Replace the partial word with the pick.
+  editbuf_delete_before(line, word_length);
+  editbuf_insert(line, choice);
+  free(choice);
   return 1;
 }
 

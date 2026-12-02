@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 
 #include "complete.h"
 #include "alias.h"
@@ -155,6 +156,42 @@ static char *unescape_word(const char *word, size_t length) {
   return out;
 }
 
+static void show_candidates(const Candidates *list) {
+  struct winsize size;
+  int width = 80;
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0) {
+    width = size.ws_col;
+  }
+
+  size_t longest = 0;
+  for (int i = 0;i < list->count;i++) {
+    const char *shown = strrchr(list->items[i], '/');
+    // Show just the last part of paths (keep the trailing / of folders).
+    const char *name = list->items[i];
+    if (shown != NULL && shown[1] != '\0') {
+      name = shown + 1;
+    }
+    size_t length = strlen(name);
+    if (length > longest) longest = length;
+  }
+  int columns = width / (int)(longest + 2);
+  if (columns < 1) columns = 1;
+
+  printf("\r\n");
+  int shown_count = list->count > 200 ? 200 : list->count;
+  for (int i = 0;i < shown_count;i++) {
+    const char *slash = strrchr(list->items[i], '/');
+    const char *name = (slash != NULL && slash[1] != '\0') ? slash + 1 : list->items[i];
+    printf("%-*s", (int)(longest + 2), name);
+    if ((i + 1) % columns == 0 || i == shown_count - 1) {
+      printf("\r\n");
+    }
+  }
+  if (list->count > shown_count) {
+    printf("... and %d more\r\n", list->count - shown_count);
+  }
+  fflush(stdout);
+}
 
 // ---------------------------------------------------------------------------
 // Options with descriptions, from the man page (or --help for system tools)
@@ -324,19 +361,7 @@ int complete_options(const char *command, ArgList **names, ArgList **description
   return set->names.count;
 }
 
-char *complete_escape(const char *word) {
-  return escape_word(word);
-}
-
-// Commands that only ever take a folder.
-static int wants_directories(const char *command) {
-  return !strcmp(command, "cd") || !strcmp(command, "pushd") || !strcmp(command, "rmdir") || !strcmp(command, "z");
-}
-
-int complete_collect(const EditBuffer *line, ArgList *items, ArgList *notes, size_t *word_start) {
-  arglist_reset(items);
-  arglist_reset(notes);
-
+void complete_basic(EditBuffer *line) {
   // Find the start of the word before the cursor (spaces can be escaped).
   size_t start = line->cursor;
   while (start > 0) {
@@ -345,10 +370,10 @@ int complete_collect(const EditBuffer *line, ArgList *items, ArgList *notes, siz
     }
     start--;
   }
-  *word_start = start;
-  char *word = unescape_word(line->data + start, line->cursor - start);
+  size_t typed_length = line->cursor - start;
+  char *word = unescape_word(line->data + start, typed_length);
   if (word == NULL) {
-    return 0;
+    return;
   }
 
   int command_position = 1;
@@ -359,48 +384,91 @@ int complete_collect(const EditBuffer *line, ArgList *items, ArgList *notes, siz
     }
   }
 
-  ArgList words;
-  arglist_init(&words);
-  if (!command_position) {
-    parser_split_words(line->data, &words);
+  Candidates list = { calloc(MAX_CANDIDATES, sizeof(char *)), 0 };
+  int already_listed = 0;
+  if (list.items == NULL) {
+    free(word);
+    return;
   }
-
   if (!command_position && word[0] == '-') {
-    // Options of the command, in the man page's order, with what each does.
+    // Options of the command, with what each one does.
+    ArgList words;
+    arglist_init(&words);
     ArgList *names = NULL, *descriptions = NULL;
-    if (words.count > 0 && complete_options(words.items[0], &names, &descriptions) > 0) {
-      for (int i = 0;i < names->count && items->count < MAX_CANDIDATES;i++) {
-        if (strncmp(names->items[i], word, strlen(word)) == 0) {
-          arglist_append(items, names->items[i]);
-          arglist_append(notes, descriptions->items[i]);
+    if (parser_split_words(line->data, &words) > 0 && complete_options(words.items[0], &names, &descriptions) > 0) {
+      int matches = 0, last = -1;
+      for (int i = 0;i < names->count;i++) {
+        if (strncmp(names->items[i], word, strlen(word)) == 0) { matches++; last = i; add_candidate(&list, names->items[i]); }
+      }
+      if (matches > 1) {
+        printf("\r\n");
+        int shown = 0;
+        for (int i = 0;i < names->count && shown < 40;i++) {
+          if (strncmp(names->items[i], word, strlen(word)) != 0) continue;
+          printf("  %-24s %.80s\r\n", names->items[i], descriptions->items[i]);
+          shown++;
         }
+        if (matches > shown) printf("  ... and %d more\r\n", matches - shown);
+        fflush(stdout);
+        already_listed = 1;
+        // Still fill in the common start below, without listing again.
+        for (int i = 0;i < list.count;i++) free(list.items[i]);
+        list.count = 0;
+        for (int i = 0;i < names->count;i++) {
+          if (strncmp(names->items[i], word, strlen(word)) == 0) add_candidate(&list, names->items[i]);
+        }
+        (void)last;
       }
     }
+    arglist_free(&words);
+  }
+  else if (command_position && strchr(word, '/') == NULL) {
+    collect_commands(&list, word);
   }
   else {
-    Candidates list = { calloc(MAX_CANDIDATES, sizeof(char *)), 0 };
-    if (list.items != NULL) {
-      if (command_position && strchr(word, '/') == NULL) {
-        collect_commands(&list, word);
-      }
-      else {
-        collect_paths(&list, word);
-      }
-      qsort(list.items, list.count, sizeof(char *), compare_strings);
-      int folders_only = words.count > 0 && wants_directories(words.items[0]);
-      for (int i = 0;i < list.count;i++) {
-        size_t length = strlen(list.items[i]);
-        if (!folders_only || (length > 0 && list.items[i][length - 1] == '/')) {
-          arglist_append(items, list.items[i]);
-          arglist_append(notes, "");
-        }
-        free(list.items[i]);
-      }
-      free(list.items);
-    }
+    collect_paths(&list, word);
   }
 
-  arglist_free(&words);
+  if (list.count == 0) {
+    if (write(STDOUT_FILENO, "\a", 1) < 0) {}
+  }
+  else {
+    qsort(list.items, list.count, sizeof(char *), compare_strings);
+
+    // Longest common prefix of all candidates.
+    size_t common = strlen(list.items[0]);
+    for (int i = 1;i < list.count;i++) {
+      size_t j = 0;
+      while (j < common && list.items[i][j] == list.items[0][j]) j++;
+      common = j;
+    }
+
+    char *completion = strndup(list.items[0], common);
+    if (completion != NULL && strlen(completion) > strlen(word)) {
+      char *escaped = escape_word(completion);
+      if (escaped != NULL) {
+        editbuf_delete_before(line, typed_length);
+        editbuf_insert(line, escaped);
+        // A finished word gets a space; a folder keeps going.
+        if (list.count == 1 && completion[common - 1] != '/') {
+          editbuf_insert(line, " ");
+        }
+        free(escaped);
+      }
+    }
+    else if (list.count > 1 && !already_listed) {
+      show_candidates(&list);
+    }
+    else if (list.count == 1 && completion != NULL && completion[0] != '\0' &&
+             completion[strlen(completion) - 1] != '/') {
+      editbuf_insert(line, " ");
+    }
+    free(completion);
+  }
+
+  for (int i = 0;i < list.count;i++) {
+    free(list.items[i]);
+  }
+  free(list.items);
   free(word);
-  return items->count;
 }
