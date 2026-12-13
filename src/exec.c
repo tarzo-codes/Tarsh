@@ -269,11 +269,18 @@ static int runs_foreign_script(ExpandedCommand *command, int *status) {
   if (file == NULL) {
     return 0;
   }
-  char start[2] = { 0, 0 };
-  size_t got = fread(start, 1, 2, file);
+  char start[512];
+  size_t got = fread(start, 1, sizeof(start), file);
   fclose(file);
-  if (got == 2 && start[0] == '#' && start[1] == '!') {
+  if (got >= 2 && start[0] == '#' && start[1] == '!') {
     return 0;   // has a #! line: the kernel knows what to do
+  }
+  // A compiled program (ELF or any other binary): let the kernel run it.
+  if (got >= 4 && memcmp(start, "\x7f" "ELF", 4) == 0) {
+    return 0;
+  }
+  if (memchr(start, '\0', got) != NULL) {
+    return 0;
   }
 
   Foreign foreign;
