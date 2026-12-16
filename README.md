@@ -27,9 +27,9 @@ Full instructions, options, making it your login shell, updating and uninstallin
 
 ## What it does
 
-**Finding things.** Press Tab and an [fzf](https://github.com/junegunn/fzf) picker opens for what you're typing: commands, files and folders (folders only after `cd`), **packages** after `pacman -S`, `yay`, `dnf install` and friends, **services** after `systemctl enable`/`start`/`stop`... (only the ones that fit), and **options with their descriptions**. Nothing opens until you press Tab (set `PICK_ON_SPACE=1` to also open one on space after `cd`, `nvim`...). Ctrl+R searches your history.
+**Tab that knows the command.** Tab opens a menu under the line with what fits right there: commands, what's in the folder you're typing, `btrfs subvolume` → `create delete list ...`, options **with their descriptions**, git branches, **packages** after `pacman -S`, `yay`, `dnf install` and friends, **services** after `systemctl enable`/`start`/`stop`... (only the ones that fit). Subcommands come from each program's bash completion, so nearly every command works. No exact match? The closest ones are offered. Nothing opens until you press Tab; Ctrl+T opens an [fzf](https://github.com/junegunn/fzf) picker over everything, and Ctrl+R searches history. Every key can be rebound with `bind`.
 
-**Typing less (from fish).** Grey **autosuggestions** from history; **syntax highlighting** as you type (unknown commands show red); ↑ searches for what you've typed; **abbreviations** (`abbr gco git checkout`); `set -U` **universal variables** shared between terminals; folder history (`prevd`, `nextd`, `cdh`, Alt+←/→); typing a folder path goes there; `string`, `math`, `count`, `contains`, `random`, `and`/`or`/`not`; variables are never split at spaces.
+**Typing less (from fish).** Grey **autosuggestions** from history and completions (Shift+Tab accepts); **syntax highlighting** as you type (unknown commands show red); ↑ searches for what you've typed; **abbreviations** (`abbr gco git checkout`); `set -U` **universal variables** shared between terminals; folder history (`prevd`, `nextd`, `cdh`, Alt+←/→); typing a folder path goes there; `string`, `math`, `count`, `contains`, `random`, `and`/`or`/`not`; variables are never split at spaces.
 
 **See what a command will do.** As you type a `|` / `>>` / `<<` chain, a line under the prompt explains every step and the output to expect. Regexes are explained in words. For commands you list (grep, awk, sed, jq, ...), a **live preview** shows the real output as you type, in a sandbox that can't change files or touch the network. Every grep's matches are highlighted, so it doubles as a regex tester. Lines that write files show what *would* be written: `> file`, `sed -i`, `sort -o`, even `find -delete`. `explain 'LINE'` prints the full breakdown.
 
@@ -73,7 +73,7 @@ make debug      # build with address/undefined-behaviour sanitizers
 | `src/foreign.c`, `src/lang.c` | recognising bash/zsh/fish syntax, running it there, the notes |
 | `src/lineedit.c`, `src/highlight.c` | the line editor: suggestions, highlighting, history, keys |
 | `src/fish.c` | abbr, set, universal variables, string/math/..., folder history, saved functions |
-| `src/fzf.c`, `src/complete.c` | pickers and completion (with option descriptions) |
+| `src/complete.c`, `src/keys.c`, `src/fzf.c` | Tab completion (bash-completion, packages, options), key bindings, fzf pickers |
 | `src/pipehint.c`, `src/live.c` | explaining pipelines and regexes; the sandboxed live preview |
 | `src/theme.c`, `src/theme_ui.c`, `ui/` | prompt themes and the browser theme editor |
 | `src/starship.c` | the starship prompt |

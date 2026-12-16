@@ -3,7 +3,7 @@
 A hands-on tour. Open tarsh and try things as you read. Nothing here can break anything.
 
 - [1. The basics](#1-the-basics)
-- [2. Finding files without typing paths](#2-finding-files-without-typing-paths)
+- [2. Tab: what fits right here](#2-tab-what-fits-right-here)
 - [3. Typing less](#3-typing-less)
 - [4. Combining commands](#4-combining-commands)
 - [5. Seeing what a command will do](#5-seeing-what-a-command-will-do)
@@ -41,41 +41,60 @@ As you type, the command name turns **green** when tarsh knows it and **red** wh
 
 `help` shows everything at a glance. `tarsh doctor` checks your setup.
 
-## 2. Finding files without typing paths
+## 2. Tab: what fits right here
 
-If [fzf](INSTALL.md#recommended-extras) is installed, press **Tab** and a picker opens for the word you're typing. Nothing opens until you press Tab, so typing a path or name yourself is never interrupted:
+Press **Tab** and a menu opens under the line with what fits the word you're typing, nothing from elsewhere on the system. Nothing opens until you press Tab, so typing is never interrupted.
 
 | type | then Tab | you get |
 | --- | --- | --- |
-| `cd` | | a folder picker (`..` and `~` are at the top) |
-| `nvim`, `vim`, `nano`, `cat`, `less`, `code`, `rm`, `cp`, `mv` | | a file picker (Tab selects several) |
-| `pacman -S`, `yay`, `paru`, `dnf install`, `apt install`, `flatpak install` | | available packages, with their info alongside |
+| a command name | `gre` | commands starting with it (`grep`, `greetd`) |
+| a path | `cat src/m` | what's in `src/` starting with `m` |
+| `cd` | `cd D` | folders only (`Desktop/ Documents/ Downloads/`) |
+| a subcommand | `btrfs subvolume ` | `create delete list snapshot show ...` |
+| an option | `ls --col`, `btrfs subvolume create -` | that command's options, with what each does |
+| `git checkout`, `ssh`, `kill`, `man`, ... | | branches, hosts, processes, pages... |
+| `pacman -S`, `yay`, `paru`, `dnf install`, `apt install`, `flatpak install` | | available packages, with their repo |
 | `pacman -R`/`-Q`, `dnf remove`, `apt remove`, `flatpak uninstall`, `pip uninstall` | | installed packages |
 | `systemctl enable` / `disable` | | units that can be enabled / that are enabled (`--user` for your own) |
 | `systemctl start` / `stop`, `restart`, `reload` | | units that aren't running / that are |
-| `systemctl status`, `mask`, `unmask`, `journalctl -u` | | the matching units, with `systemctl status` alongside |
+| `systemctl status`, `mask`, `unmask`, `journalctl -u` | | the matching units |
 | `systemctl` | | its actions, with what each does |
-| a command name, or `-` | | commands, or that command's options with descriptions |
 
-Whatever you've already typed of the word becomes the search. Set `PICK_ON_SPACE=1` in `config.t` if you'd like `cd`, `nvim`, `cp`... to open a picker on space as well.
+Subcommands and arguments come from each program's own bash completion (installed with `bash-completion`, which covers nearly every command), so `btrfs`, `git`, `docker`, `ip`, `nmcli` and the rest complete the way their authors intended.
 
-In a picker, **type** to narrow it down, use the arrow keys to move, **Enter** to choose, and **Esc** to close it and type the path yourself. When you paste or type quickly, the picker stays out of your way.
+When nothing starts with what you typed, the **closest matches** are offered instead: `cd Dwn<Tab>` gives `Downloads/`.
 
-Without fzf, **Tab** completes commands and paths the classic way.
+In the menu:
+
+| key | does |
+| --- | --- |
+| **Tab** / **→** / **↓** | next choice (it goes on the line as you move) |
+| **←** / **↑** | previous choice |
+| **Enter** / **Shift+Tab** | take it |
+| type | narrow the menu |
+| **Esc** | close it and put back what you typed |
+
+One choice is filled in straight away; several fill in what they all share first.
+
+**Ctrl+T** still opens an [fzf](INSTALL.md#recommended-extras) picker that searches everywhere, when you want that. Set `PICK_ON_SPACE=1` in `config.t` if you'd like `cd`, `nvim`, `cp`... to open one on space as well.
 
 ## 3. Typing less
 
-**Suggestions.** As you type, tarsh shows the rest of a matching earlier command in grey. Press **→** (or End) to accept it, or **Alt+→** for one word at a time.
+**Suggestions.** As you type, tarsh guesses the rest in grey: a matching earlier command, or else the best completion of the word you're on (`systemctl list-ti` → `mers`, `btrfs subvolume cre` → `ate`). Press **Shift+Tab** (or **→**, End) to accept it, or **Alt+F** for one word at a time. With no grey text, Shift+Tab takes the best completion.
 
 **History.** **↑** and **↓** step through earlier commands. Type part of a command first, then press ↑, to search for commands containing it. **Ctrl+R** opens a searchable list (with fzf). `history`, `history search TEXT`, `history delete TEXT` and `history clear` manage it.
 
-**Tab** completes commands, files and folders. After a `-` it lists the command's **options with what each does**:
+**Keys** are yours to change with `bind` (put the lines in `tarshrc` to keep them):
 
 ```
-$ ls --al<Tab>
-  --all                    do not ignore entries starting with .
-  --almost-all             do not list implied . and ..
+$ bind                              # what every key does
+$ bind -l                           # the actions you can bind
+$ bind ctrl-f accept-suggestion
+$ bind tab fzf-complete             # the old fzf Tab
+$ bind ctrl-t none                  # unbind
 ```
+
+Keys are written `tab`, `shift-tab`, `enter`, `escape`, `up`, `ctrl-r`, `alt-f`, `ctrl-left`, `f5` and so on (`bind --help`).
 
 **Abbreviations** expand as you type:
 
@@ -269,9 +288,9 @@ tarsh doesn't read `~/.bashrc`. Your settings live in `~/.config/tarsh/`, and `i
 ## 11. Cheat sheet
 
 ```
-cd + space        pick a folder          Tab           complete / pick
-nvim + space      pick files             Ctrl+R        search history
-→                 accept suggestion      ↑             search what you typed
+Tab               complete (menu)        Ctrl+R        search history
+Shift+Tab / →     accept suggestion      ↑             search what you typed
+Ctrl+T            fzf picker             bind          change keys
 Alt+← / Alt+→     previous/next folder   Alt+.         last argument
 Ctrl+C            stop                   Ctrl+Z        pause (fg / bg)
 Ctrl+A / Ctrl+E   start / end of line    Ctrl+W        delete a word

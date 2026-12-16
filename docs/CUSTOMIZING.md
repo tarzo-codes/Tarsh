@@ -56,10 +56,10 @@ LIVE_DELAY=300
 | `SHOW_TIME`, `SYMBOL` | whether `%t` shows; what `%s` shows |
 | `RIGHT_FORMAT` | a prompt at the right edge of the line, with the same `%` codes as `FORMAT` (e.g. `%t %?`). It steps aside when what you type gets long |
 | `STARSHIP` | use the [starship](https://starship.rs) prompt: `auto` (when it's installed and `~/.config/starship.toml` exists, unless a tarsh theme is on), `on` or `off`. See [Starship](#starship) |
-| `FZF`, `PICK_ON_SPACE`, `FZF_COMMANDS` | turn the pickers off; `PICK_ON_SPACE=1` also opens one on space (off by default: only Tab opens pickers) after the commands in `FZF_COMMANDS` (also supported: `vi`, `micro`, `hx`, `emacs`, `bat`, `ls`, `ln`, `rmdir`, `pushd`, `chmod`) |
+| `FZF`, `PICK_ON_SPACE`, `FZF_COMMANDS` | turn the fzf pickers off (Ctrl+T, Ctrl+R); `PICK_ON_SPACE=1` also opens one on space after the commands in `FZF_COMMANDS` (also supported: `vi`, `micro`, `hx`, `emacs`, `bat`, `ls`, `ln`, `rmdir`, `pushd`, `chmod`) |
 | `SHELL_LANG` | `bash`, `zsh`, `fish` or `sh`: the shell used when tarsh can't tell which one a line was written for (`lang NAME` changes it for the session) |
 | `EXPLAIN` | `0` hides the one-line notes after bash/zsh/fish commands (`explain off` for the session) |
-| `HIGHLIGHT`, `AUTOSUGGEST` | syntax highlighting and grey suggestions while typing |
+| `HIGHLIGHT`, `AUTOSUGGEST` | syntax highlighting and grey suggestions while typing (from history and completions; Shift+Tab or → accepts) |
 | `GREETING` | a line of text to show at startup |
 | `HINTS` | explain `|` / `>` / `>>` / `<<` chains under the prompt as you type |
 | `LIVE` | run the line in a sandbox and show its output as you type |
@@ -147,3 +147,36 @@ Don't add `eval "$(starship init ...)"` to tarshrc: the `STARSHIP` setting repla
 tarsh passes starship the last exit status, how long the command took, the number of background jobs and the terminal width, so the `character` (✗ after a failure), `status`, `cmd_duration` and `jobs` modules work as they do elsewhere. Multi-line prompts (`add_newline`, `$line_break`), emoji and wide characters (CJK) work too: the cursor lands where it should.
 
 If starship fails or takes more than 2 seconds, tarsh says so, uses its own prompt for the rest of the session, and lets you try again with `theme starship`. Starship's `right_format` (a right-hand prompt) works too: it sits at the right edge of the line you're typing on and steps aside when the line gets long.
+
+## Key bindings
+
+Every key in the line editor can be changed with `bind`. Put the lines in `~/.config/tarsh/tarshrc` to keep them:
+
+```sh
+bind ctrl-f accept-suggestion     # Ctrl+F takes the grey suggestion
+bind tab fzf-complete             # back to an fzf picker on Tab
+bind ctrl-space complete          # the Tab menu on Ctrl+Space
+bind ctrl-t none                  # unbind
+```
+
+`bind` alone shows what each key does, `bind KEY` one key, `bind -l` the actions, `bind --reset` the defaults.
+
+| default | action |
+| --- | --- |
+| Tab | `complete`: the menu; again moves to the next choice |
+| Shift+Tab | `accept-suggestion`: the grey suggestion, or the best completion |
+| Enter | `accept-line` (in the menu: take the choice) |
+| Escape | `cancel`: close the menu, putting back what was typed |
+| Ctrl+T | `fzf-complete` |
+| Ctrl+R | `history-search` |
+| ↑ / Ctrl+P, ↓ / Ctrl+N | `history-previous`, `history-next` (in the menu: move a row) |
+| ← / Ctrl+B, → / Ctrl+F | `backward-char`, `forward-char` (→ at the end takes the suggestion) |
+| Home / Ctrl+A, End / Ctrl+E | `beginning-of-line`, `end-of-line` |
+| Ctrl+← / Alt+B, Ctrl+→ | `backward-word`, `forward-word` |
+| Alt+F | `accept-suggestion-word` |
+| Alt+← / Alt+→ | `prevd-or-backward-word`, `nextd-or-forward-word` |
+| Backspace, Delete, Ctrl+D | `backward-delete-char`, `delete-char`, `delete-char-or-exit` |
+| Ctrl+K, Ctrl+U, Ctrl+W, Alt+D | `kill-line`, `backward-kill-line`, `backward-kill-word`, `kill-word` |
+| Ctrl+L, Ctrl+C, Alt+. | `clear-screen`, `cancel-line`, `insert-last-argument` |
+
+Keys are written `tab`, `shift-tab`, `enter`, `escape`, `space`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `f1`..`f12`, `ctrl-x`, `alt-x`, and `ctrl-`/`alt-`/`shift-` with the arrows.

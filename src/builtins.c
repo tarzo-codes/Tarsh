@@ -23,6 +23,7 @@
 #include "live.h"
 #include "starship.h"
 #include "script.h"
+#include "keys.h"
 
 extern char **environ;
 
@@ -33,7 +34,7 @@ static const char *builtin_names[] = {
   "cd", "pwd", "echo", "export", "unset", "alias", "unalias", "source", ".",
   "type", "read", "shift", "umask", "true", "false", ":",
   "jobs", "fg", "bg", "wait", "kill", "exec",
-  "lang", "history", "config", "import-rc", "theme", "explain", "live", "hints", "doctor", "help", "exit", NULL
+  "lang", "history", "config", "import-rc", "theme", "explain", "live", "hints", "doctor", "help", "bind", "exit", NULL
 };
 
 const char *builtin_name_at(int index) {
@@ -722,7 +723,7 @@ static int builtin_doctor(void) {
   doctor_line(access(config_rc_path(), F_OK) == 0, "settings", detail, "start tarsh once interactively to create them");
 
   struct { const char *tool; const char *package; const char *why; } tools[] = {
-    { "fzf", "fzf", "pickers: cd + space, Tab, Ctrl+R" },
+    { "fzf", "fzf", "pickers: Ctrl+T, Ctrl+R" },
     { "git", "git", "branch and changes in the prompt" },
     { "bash", "bash", "runs bash syntax and scripts" },
     { "zsh", "zsh", "runs zsh syntax" },
@@ -927,10 +928,10 @@ static int builtin_theme(ArgList *args) {
 static int builtin_help(void) {
   printf("tarsh - a beginner-friendly shell        full guide: man tarsh, or docs/GUIDE.md\n\n");
   printf("finding things:\n");
-  printf("  cd + space       pick a folder (nvim, cat, less, code: files; cp/mv: what, then where)\n");
-  printf("  Tab              complete commands, paths, and options with their descriptions\n");
+  printf("  Tab              a menu of what fits: commands, files here, subcommands, options, packages\n");
+  printf("  Shift+Tab, Right accept the grey suggestion   Ctrl+T    fzf picker over everything\n");
   printf("  Ctrl+R           search your history          Up arrow  search for what you've typed\n");
-  printf("  Right arrow      accept the grey suggestion   Alt+.     last word of the last command\n\n");
+  printf("  Alt+.            last word of the last command  bind    change what keys do\n\n");
   printf("combining commands:\n");
   printf("  a | b      a's output into b        a > f   output to a file   a >> f  add to a file\n");
   printf("  a && b     b if a worked            a || b  b if a failed      a ; b   one after the other\n");
@@ -1008,6 +1009,7 @@ int builtin_run(ArgList *args, int *status, int *should_exit) {
   else if (strcmp(name, "kill") == 0) *status = jobs_builtin_kill(args);
   else if (strcmp(name, "lang") == 0) *status = builtin_lang(args);
   else if (strcmp(name, "history") == 0) *status = builtin_history(args);
+  else if (strcmp(name, "bind") == 0) *status = keys_builtin(args->count, args->items);
   else if (strcmp(name, "config") == 0) *status = builtin_config(args);
   else if (strcmp(name, "import-rc") == 0) *status = builtin_import_rc();
   else if (strcmp(name, "theme") == 0) *status = builtin_theme(args);

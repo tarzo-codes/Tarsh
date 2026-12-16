@@ -110,8 +110,8 @@ int fzf_configure(const char *key, const char *value) {
 }
 
 void fzf_write_defaults(FILE *file) {
-  fprintf(file, "# fzf pickers (needs fzf installed): Tab opens one for what you're typing\n");
-  fprintf(file, "# (files, folders, packages, options), Ctrl+R for history.\n");
+  fprintf(file, "# fzf pickers (needs fzf installed): Ctrl+T opens one for what you're typing\n");
+  fprintf(file, "# (searching everywhere), Ctrl+R for history. Tab has its own menu.\n");
   fprintf(file, "FZF=1\n");
   fprintf(file, "# 1: also open a picker on space after one of FZF_COMMANDS.\n");
   fprintf(file, "PICK_ON_SPACE=0\n");
@@ -541,6 +541,14 @@ static const PackageList *package_list_for(ArgList *words) {
     return &pkg_pip_installed;
   }
   return NULL;
+}
+
+// The shell command printing "name<TAB>details" lines for the list Tab
+// should offer after `words` (the line before the word being typed), or
+// NULL when the command has no such list.
+const char *fzf_list_source(ArgList *words) {
+  const PackageList *list = package_list_for(words);
+  return list ? list->source : NULL;
 }
 
 static int is_option(const char *word) {

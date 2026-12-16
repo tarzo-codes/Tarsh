@@ -60,10 +60,21 @@ Open an fzf picker for a folder or files (needs
 .BR fzf ).
 .TP
 .B Tab
-Complete commands, paths, and options (with their descriptions).
+Open a menu of what fits the word: commands, files in the folder typed,
+subcommands and arguments (from bash-completion), options with their
+descriptions, packages and systemd units. Tab and the arrows move, Enter
+takes, Esc closes.
 .TP
-.B Right arrow
-Accept the grey suggestion taken from history.
+.BR "Shift+Tab" ", " "Right arrow"
+Accept the grey suggestion (from history, or the best completion).
+.TP
+.B Ctrl+T
+Pick with fzf, searching everywhere.
+.TP
+.B bind
+Change what a key does:
+.B bind ctrl-f accept-suggestion
+(\fBbind -l\fR lists the actions; keep bind lines in tarshrc).
 .TP
 .B Up arrow
 Previous commands; with text typed, previous commands containing it.
